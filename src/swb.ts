@@ -3,7 +3,9 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   downloadContentFromMessage,
+  generateWAMessageFromContent,
   makeCacheableSignalKeyStore,
+  prepareWAMessageMedia,
   proto,
   Sticker,
   useMultiFileAuthState,
@@ -19,6 +21,7 @@ import {
   writeFile,
   writeFileSync,
 } from "node:fs";
+import { access, constants, readFile } from "node:fs/promises";
 import { pipeline } from "node:stream";
 import { parseArgs } from "node:util";
 import path from "path";
@@ -84,16 +87,21 @@ interface LoginJsonMsg extends GenericJsonMsg {
 }
 interface RecvJsonMsg extends GenericJsonMsg {
   event: "recv";
-  type: "pack" | "sticker";
-  ext: ".zip";
+  type: "pack" | "sticker" | "audio";
+  ext: string;
   count: number;
   fname: string;
 }
 interface RecvStickerJsonMsg extends RecvJsonMsg {
   type: "sticker";
 }
+interface RecvAudioJsonMsg extends RecvJsonMsg {
+  type: "audio";
+  ext: ".ogg";
+}
 interface RecvPackJsonMsg extends RecvJsonMsg, StickerPackMeta {
   type: "pack";
+  ext: ".zip";
 }
 interface SendJsonMsg extends GenericJsonMsg {
   event: "send";
@@ -274,9 +282,60 @@ function createDir(dir: string) {
 }
 
 async function sendSticker(sock: WASocket, group: Group, fpath: string) {
-  await sock.sendMessage(group.groupID, {
-    sticker: readFileSync(fpath),
-  });
+  const fpathParsed = path.parse(fpath);
+
+  // await sock.sendMessage(group.groupID, {
+  //   sticker: readFileSync(fpath),
+  // });
+  const stickerMedia = await prepareWAMessageMedia(
+    { sticker: readFileSync(fpath) }, { upload: sock.waUploadToServer }
+  )
+
+  const audioPath = path.format({
+    ...fpathParsed,
+    ext: ".ogg",
+  })
+
+  let content: proto.IMessage
+  let audioMedia: proto.Message | null = null
+  try {
+    await access(audioPath, constants.F_OK)
+    audioMedia = await prepareWAMessageMedia(
+      {
+        audio: readFileSync(audioPath),
+        mimetype: "audio/ogg; codecs=opus",
+        ptt: false,
+      },
+      {
+        upload: sock.waUploadToServer
+      }
+    )
+    content = {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: {
+            ...stickerMedia.stickerMessage,
+            isAnimated: true,
+            audioMessage: audioMedia.audioMessage,
+          },
+        }
+      }
+    }
+  } catch {
+    content = {
+      stickerMessage: {
+        ...stickerMedia.stickerMessage,
+        isAnimated: true,
+      }
+    }
+  }
+
+  const msg = generateWAMessageFromContent(
+    group.groupID,
+    content,
+    { userJid: sock.user!.id },
+  )
+  await sock.relayMessage(group.groupID, msg.message!, { messageId: msg.key.id! })
 
   console.log(
     values.json
@@ -315,7 +374,7 @@ async function sendWAS(sock: WASocket, group: Group, fpath: string) {
 }
 
 async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
-  const data = readFileSync(fpath);
+  const data = new Uint8Array(readFileSync(fpath));
   const zip = await JSZip.loadAsync(data);
   const stickers: Sticker[] = [];
 
@@ -419,6 +478,44 @@ async function handleSend(sock: WASocket, group: Group) {
   }
 }
 
+async function recvAudio(
+  audio: proto.Message.IAudioMessage,
+  cnt: number,
+  timestamp: number,
+) {
+  const ext = ".ogg"
+  const fname = `${cnt}-${timestamp}${ext}`;
+  createDir(values.dest);
+  const outPath = path.join(values.dest, fname);
+
+  const stream = await downloadContentFromMessage(
+    {
+      mediaKey: audio.mediaKey,
+      directPath: audio.directPath,
+      url: `https://mmg.whatsapp.net${audio.directPath}`,
+    },
+    "audio",
+    {},
+  );
+  pipeline(stream, createWriteStream(outPath), (err) => {
+    if (err) {
+      error(`Failed to write ${fname}: ${err}`);
+    } else {
+      console.log(
+        values.json
+          ? JSON.stringify({
+              event: "recv",
+              type: "audio",
+              ext: ext,
+              count: cnt,
+              fname: fname,
+            } as RecvAudioJsonMsg)
+          : `Received #${cnt} ${fname}`,
+      );
+    }
+  });
+}
+
 async function recvSticker(
   sticker: proto.Message.IStickerMessage,
   cnt: number,
@@ -442,6 +539,8 @@ async function recvSticker(
       return;
   }
   const fname = `${cnt}-${timestamp}${ext}`;
+  createDir(values.dest);
+  const outPath = path.join(values.dest, fname);
 
   const stream = await downloadContentFromMessage(
     {
@@ -452,9 +551,6 @@ async function recvSticker(
     "sticker",
     {},
   );
-
-  createDir(values.dest);
-  const outPath = path.join(values.dest, fname);
   pipeline(stream, createWriteStream(outPath), (err) => {
     if (err) {
       error(`Failed to write ${fname}: ${err}`);
@@ -564,7 +660,7 @@ async function recvStickerPackOfficial(
   const fetchPromises = packInfo[0].stickers!.map(async (sticker, idx) => {
     const blob = await downloadContentFromMessage(
       {
-        mediaKey: Buffer.from(sticker["media-key"], "base64"),
+        mediaKey: new Uint8Array(Buffer.from(sticker["media-key"], "base64")),
         directPath: sticker["direct-path"],
         url: `https://mmg.whatsapp.net${sticker["direct-path"]}`,
       },
@@ -588,7 +684,7 @@ async function recvStickerPackOfficial(
   try {
     await Promise.all(fetchPromises);
     const zipBlob = await zipf.generateAsync({ type: "blob" });
-    writeFileSync(outPath, Buffer.from(await zipBlob.arrayBuffer()));
+    writeFileSync(outPath, new Uint8Array(Buffer.from(await zipBlob.arrayBuffer())));
     console.log(
       values.json
         ? JSON.stringify({
@@ -617,8 +713,22 @@ async function recvStickerPackOfficial(
 
 async function handleRecv(message: WAMessage, counter: Counter) {
   const timestamp = new Date().valueOf();
+  console.log(message.message!.stickerPackMessage!.$unknowns)
   if (message.message?.stickerMessage) {
     recvSticker(message.message.stickerMessage, counter.cnt, timestamp);
+    counter.cnt += 1;
+  }
+  if (message.message?.audioStickerMessage) {
+    recvSticker(message.message.audioStickerMessage.message!
+      .stickerMessage as proto.Message.IStickerMessage,
+      counter.cnt,
+      timestamp
+    );
+    recvAudio(message.message.audioStickerMessage.message!.stickerMessage!
+      .audioMessage as proto.Message.IAudioMessage,
+      counter.cnt,
+      timestamp
+    )
     counter.cnt += 1;
   }
   if (message.message?.lottieStickerMessage) {
@@ -681,7 +791,7 @@ async function main() {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, logger),
     },
-    version: values["web-version"].split(".").map(Number),
+    version: values["web-version"].split(".").map(Number) as [number, number, number],
     browser: platform(values.browser),
     logger: logger,
     markOnlineOnConnect: false,

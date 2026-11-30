@@ -119,3 +119,4 @@ Example:
 ## Current limitations
 - Bun precompiled version cannot use `sharp` for converting between webp and png
 - Cannot receive metadata associated with sticker
+- Cannot add/remove audio stickers in stickerpack (Limitation in WhatsApp Web)
