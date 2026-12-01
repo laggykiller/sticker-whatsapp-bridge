@@ -293,6 +293,7 @@ async function sendSticker(sock: WASocket, group: Group, fpath: string) {
 
   const audioPath = path.format({
     ...fpathParsed,
+    base: undefined,
     ext: ".ogg",
   })
 
