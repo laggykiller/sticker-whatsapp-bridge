@@ -713,7 +713,6 @@ async function recvStickerPackOfficial(
 
 async function handleRecv(message: WAMessage, counter: Counter) {
   const timestamp = new Date().valueOf();
-  console.log(message.message!.stickerPackMessage!.$unknowns)
   if (message.message?.stickerMessage) {
     recvSticker(message.message.stickerMessage, counter.cnt, timestamp);
     counter.cnt += 1;
