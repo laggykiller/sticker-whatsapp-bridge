@@ -28,7 +28,7 @@ import path from "path";
 import pino from "pino";
 import QRCode from "qrcode";
 
-const VERSION = "v1.2.0";
+const VERSION = "v1.2.1";
 const WEB_VERSION = baileysVersionData.version
 const WEB_VERSION_STR = WEB_VERSION.join('.')
 process.env.BAILEYS_LOG = process.env.BAILEYS_LOG ?? "false";
