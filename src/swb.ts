@@ -21,7 +21,7 @@ import {
   writeFile,
   writeFileSync,
 } from "node:fs";
-import { access, constants, readFile } from "node:fs/promises";
+import { access, constants } from "node:fs/promises";
 import { pipeline } from "node:stream";
 import { parseArgs } from "node:util";
 import path from "path";
@@ -36,14 +36,6 @@ process.env.BAILEYS_LOG = process.env.BAILEYS_LOG ?? "false";
 type WASocket = ReturnType<typeof makeWASocket>;
 interface GenericJsonMsg {
   event: string;
-}
-interface StickerPackMeta {
-  name?: string;
-  publisher?: string;
-  packDescription?: string;
-  stickerPackId?: string;
-  caption?: string;
-  stickers?: proto.Message.StickerPackMessage.Sticker.$Properties[];
 }
 interface OfficialStickerInfo {
   "direct-path": string;
@@ -100,9 +92,10 @@ interface RecvAudioJsonMsg extends RecvJsonMsg {
   type: "audio";
   ext: ".ogg";
 }
-interface RecvPackJsonMsg extends RecvJsonMsg, StickerPackMeta {
+interface RecvPackJsonMsg extends RecvJsonMsg {
   type: "pack";
   ext: ".zip";
+  metadata: proto.Message.IStickerPackMessage | OfficialStickerPackInfo;
 }
 interface SendJsonMsg extends GenericJsonMsg {
   event: "send";
@@ -380,14 +373,14 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
   const zip = await JSZip.loadAsync(data);
   const stickers: Sticker[] = [];
 
-  let meta: StickerPackMeta | null = null;
+  let meta: proto.Message.StickerPackMessage | null = null;
   const metaPath = path.join(
     path.parse(fpath).dir,
     path.parse(fpath).name + ".meta",
   );
   try {
     const metaData = readFileSync(metaPath, "utf8");
-    meta = JSON.parse(metaData) as StickerPackMeta;
+    meta = JSON.parse(metaData) as proto.Message.StickerPackMessage;
   } catch {}
 
   let cover: Buffer | null = null;
@@ -409,7 +402,28 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
   for (const relativePath in zip.files) {
     const file = zip.files[relativePath];
     if (!file) continue;
+    if (file.name.endsWith(".opus") || file.name.endsWith(".ogg")) continue;
     const buffer = await file.async("nodebuffer");
+
+    let audioFileName: string | null | undefined = undefined
+    if (meta) {
+      audioFileName = meta.stickers?.find(i => i.fileName == file.name)?.audio?.fileName
+    } else {
+      for (const ext in [".opus", ".ogg"]) {
+        audioFileName = path.format({
+          ...path.parse(file.name),
+          base: undefined,
+          ext: ext,
+        })
+        audioFileName = zip.file(audioFileName) ? audioFileName : undefined
+        if (audioFileName) break;
+      }
+    }
+
+    let audioBuffer: Buffer<ArrayBufferLike> | undefined = undefined
+    if (audioFileName) {
+      audioBuffer = await zip.files[audioFileName]!.async("nodebuffer")
+    }
 
     if (relativePath.toLowerCase().endsWith("png")) {
       cover = buffer;
@@ -425,6 +439,7 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
           ? Array.from(segmenter.segment(emojiStr), (s) => s.segment)
           : undefined,
         isLottie: file.name.endsWith(".was") ? true : false,
+        audio: audioBuffer,
       });
     }
   }
@@ -587,14 +602,6 @@ async function recvStickerPack(
     "sticker-pack",
     {},
   );
-  const meta = {
-    name: pack.name ?? undefined,
-    publisher: pack.publisher ?? undefined,
-    packDescription: pack.packDescription ?? undefined,
-    stickerPackId: pack.stickerPackId ?? undefined,
-    caption: pack.caption ?? undefined,
-    stickers: pack.stickers ?? undefined,
-  } as StickerPackMeta;
 
   createDir(values.dest);
   const outPath = path.join(values.dest, fname);
@@ -610,7 +617,7 @@ async function recvStickerPack(
               ext: ".zip",
               count: cnt,
               fname: fname,
-              ...meta,
+              metadata: pack,
             } as RecvPackJsonMsg)
           : `Received #${cnt} ${fname}`,
       );
@@ -619,7 +626,7 @@ async function recvStickerPack(
 
   if (!values["no-write-meta"]) {
     const metaPath = path.join(values.dest, `${cnt}-${timestamp}.meta`);
-    writeFile(metaPath, JSON.stringify(meta), "utf-8", (err) => {
+    writeFile(metaPath, JSON.stringify(pack), "utf-8", (err) => {
       if (err) {
         error(`Failed to write ${metaPath}: ${err}`);
       }
@@ -651,14 +658,6 @@ async function recvStickerPackOfficial(
     error(`Failed to get metadata for ${packName}: ${err}`);
     return;
   }
-
-  const meta = {
-    name: packInfo[0]!["name"] ?? undefined,
-    publisher: packInfo[0]!["publisher"] ?? undefined,
-    packDescription: packInfo[0]!["description"] ?? undefined,
-    stickerPackId: packInfo[0]!["sticker-pack-id"] ?? undefined,
-    stickers: packInfo[0]!["stickers"] ?? undefined,
-  } as StickerPackMeta;
 
   const zipf = new JSZip();
   const fetchPromises = packInfo[0]!.stickers!.map(async (sticker, idx) => {
@@ -697,7 +696,7 @@ async function recvStickerPackOfficial(
             ext: ".zip",
             count: cnt,
             fname: fname,
-            ...meta,
+            metadata: packInfo[0],
           } as RecvPackJsonMsg)
         : `Received #${cnt} ${fname}`,
     );
@@ -707,7 +706,7 @@ async function recvStickerPackOfficial(
 
   if (!values["no-write-meta"]) {
     const metaPath = path.join(values.dest, `${cnt}-${timestamp}.meta`);
-    writeFile(metaPath, JSON.stringify(meta), "utf-8", (err) => {
+    writeFile(metaPath, JSON.stringify(packInfo[0]), "utf-8", (err) => {
       if (err) {
         error(`Failed to write ${metaPath}: ${err}`);
       }

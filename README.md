@@ -88,6 +88,7 @@ be sent to that group
 - This is the format of stickerpack you download from `swb recv`
 - stickers in webp format, any name acceptable
 - cover in png format, any name acceptable
+- audio in ogg/opus, audio with same base file name as sticker's base file name will be sent (Or associate audio with sticker by using metadata file)
 
 ### Format of emoji json
 If a sticker pack contains `00_xyzxyzxyz.webp` and `01_foobar.png`, emoji json should
@@ -113,6 +114,19 @@ Example:
   "packDescription": "This is a sample sticker pack",
   "stickerPackId": "sample.sticker.pack",
   "caption": "This is a sample sticker pack",
+  "stickers": [
+    {
+      "fileName": "000.webp",
+      "isAnimated": false,
+      "accessibilityLabel": "",
+      "isLottie": false,
+      "mimetype": "image/webp",
+      "audio": {
+        "fileName": "000.opus",
+        "mimetype": "audio/ogg; codecs=opus"
+      }
+    }
+  ]
 }
 ```
 
