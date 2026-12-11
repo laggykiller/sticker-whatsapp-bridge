@@ -1,6 +1,7 @@
 {
   "scripts": {
-    "prettify": "prettier --write src"
+    "prettify": "prettier --write src",
+    "typecheck": "bun check"
   },
   "dependencies": {
     "baileys": "github:laggykiller/InfiniteAPI#master",
@@ -17,11 +18,16 @@
     "@types/ws": "^8.18.1",
     "prettier": "^3.8.3",
     "tsc-esm-fix": "^3.1.2",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "@types/bun": "latest"
   },
   "trustedDependencies": [
     "baileys",
     "protobufjs",
     "sharp"
-  ]
+  ],
+  "name": "sticker-whatsapp-bridge",
+  "module": "index.ts",
+  "type": "module",
+  "private": true
 }

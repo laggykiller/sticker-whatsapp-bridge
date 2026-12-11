@@ -7,9 +7,9 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   prepareWAMessageMedia,
   proto,
-  Sticker,
+  type Sticker,
   useMultiFileAuthState,
-  WAMessage,
+  type WAMessage,
 } from "baileys/src";
 import baileysVersionData from 'baileys/src/Defaults/baileys-version.json' with { type: 'json' }
 import JSZip from "jszip";
@@ -43,6 +43,7 @@ interface StickerPackMeta {
   packDescription?: string;
   stickerPackId?: string;
   caption?: string;
+  stickers?: proto.Message.StickerPackMessage.Sticker.$Properties[];
 }
 interface OfficialStickerInfo {
   "direct-path": string;
@@ -216,7 +217,7 @@ if (positionals.length === 0) {
   error("At least one COMMAND required (login / logout / send / recv)");
   process.exit(1);
 }
-if (!["login", "logout", "send", "recv"].includes(positionals[0])) {
+if (!["login", "logout", "send", "recv"].includes(positionals[0]!)) {
   error("Invalid COMMAND (login / logout / send / recv)");
   process.exit(1);
 }
@@ -265,7 +266,7 @@ class Group {
     const selfJid = rawJid.replace(/:.*@/, "@");
     const groups = await sock.groupFetchAllParticipating();
     this.groupID =
-      Object.keys(groups).find((i) => groups[i].subject === groupName) ??
+      Object.keys(groups).find((i) => groups[i]!.subject === groupName) ??
       (await sock.groupCreate(groupName, [selfJid]).then((i) => i.id));
     Group.instance = this;
     this.ready = true;
@@ -592,6 +593,7 @@ async function recvStickerPack(
     packDescription: pack.packDescription ?? undefined,
     stickerPackId: pack.stickerPackId ?? undefined,
     caption: pack.caption ?? undefined,
+    stickers: pack.stickers ?? undefined,
   } as StickerPackMeta;
 
   createDir(values.dest);
@@ -644,21 +646,22 @@ async function recvStickerPackOfficial(
 
   let packInfo: Array<OfficialStickerPackInfo>;
   try {
-    packInfo = await packInfoResp.json();
+    packInfo = await packInfoResp.json() as Array<OfficialStickerPackInfo>;
   } catch (err) {
     error(`Failed to get metadata for ${packName}: ${err}`);
     return;
   }
 
   const meta = {
-    name: packInfo[0]["name"] ?? undefined,
-    publisher: packInfo[0]["publisher"] ?? undefined,
-    packDescription: packInfo[0]["description"] ?? undefined,
-    stickerPackId: packInfo[0]["sticker-pack-id"] ?? undefined,
+    name: packInfo[0]!["name"] ?? undefined,
+    publisher: packInfo[0]!["publisher"] ?? undefined,
+    packDescription: packInfo[0]!["description"] ?? undefined,
+    stickerPackId: packInfo[0]!["sticker-pack-id"] ?? undefined,
+    stickers: packInfo[0]!["stickers"] ?? undefined,
   } as StickerPackMeta;
 
   const zipf = new JSZip();
-  const fetchPromises = packInfo[0].stickers!.map(async (sticker, idx) => {
+  const fetchPromises = packInfo[0]!.stickers!.map(async (sticker, idx) => {
     const blob = await downloadContentFromMessage(
       {
         mediaKey: new Uint8Array(Buffer.from(sticker["media-key"], "base64")),
@@ -669,21 +672,21 @@ async function recvStickerPackOfficial(
       {},
     );
     zipf.file(
-      `${idx.toString().padStart(2, "0")}_${packInfo[0]["name"]}.${sticker["mimetype"].split("/").at(-1)}`,
+      `${idx.toString().padStart(2, "0")}_${packInfo[0]!["name"]}.${sticker["mimetype"].split("/").at(-1)}`,
       blob,
     );
   });
-  fetchPromises.push(
+  fetchPromises!.push(
     (async () => {
       const trayResp = await fetch(
-        `https://static.whatsapp.net/sticker?img=${packInfo[0]["tray-image-id"]}`,
+        `https://static.whatsapp.net/sticker?img=${packInfo[0]!["tray-image-id"]}`,
       );
       zipf.file("tray.png", await trayResp.arrayBuffer());
     })(),
   );
 
   try {
-    await Promise.all(fetchPromises);
+    await Promise.all(fetchPromises!);
     const zipBlob = await zipf.generateAsync({ type: "blob" });
     writeFileSync(outPath, new Uint8Array(Buffer.from(await zipBlob.arrayBuffer())));
     console.log(
@@ -742,6 +745,10 @@ async function handleRecv(message: WAMessage, counter: Counter) {
   }
   if (message.message?.stickerPackMessage) {
     recvStickerPack(message.message.stickerPackMessage, counter.cnt, timestamp);
+    counter.cnt += 1;
+  }
+  if (message.message?.audioStickerPackMessage) {
+    recvStickerPack(message.message.audioStickerPackMessage.message?.stickerPackMessage!, counter.cnt, timestamp);
     counter.cnt += 1;
   }
   const text = message.message?.extendedTextMessage?.text;
