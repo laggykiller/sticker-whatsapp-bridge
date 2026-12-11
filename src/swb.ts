@@ -51,6 +51,8 @@ interface OfficialStickerInfo {
   "sticker-hash-without-meta": string;
   url: string;
   width: number;
+  "accessibility-text": string;
+  premium: number;
 }
 interface OfficialStickerPackInfo {
   animated: number;
@@ -62,6 +64,8 @@ interface OfficialStickerPackInfo {
   publisher: string;
   "sticker-pack-id": string;
   stickers: Array<OfficialStickerInfo>;
+  lottie: number;
+  premium_sticker_count: number;
   "tray-image-id": string;
   "tray-image-preview": string;
 }
@@ -95,7 +99,7 @@ interface RecvAudioJsonMsg extends RecvJsonMsg {
 interface RecvPackJsonMsg extends RecvJsonMsg {
   type: "pack";
   ext: ".zip";
-  metadata: proto.Message.IStickerPackMessage | OfficialStickerPackInfo;
+  metadata: proto.Message.IStickerPackMessage;
 }
 interface SendJsonMsg extends GenericJsonMsg {
   event: "send";
@@ -671,7 +675,7 @@ async function recvStickerPackOfficial(
       {},
     );
     zipf.file(
-      `${idx.toString().padStart(2, "0")}_${packInfo[0]!["name"]}.${sticker["mimetype"].split("/").at(-1)}`,
+      `${sticker["file-hash"]}.${sticker["mimetype"].split("/").at(-1)}`,
       blob,
     );
   });
@@ -680,9 +684,29 @@ async function recvStickerPackOfficial(
       const trayResp = await fetch(
         `https://static.whatsapp.net/sticker?img=${packInfo[0]!["tray-image-id"]}`,
       );
-      zipf.file("tray.png", await trayResp.arrayBuffer());
+      zipf.file(`${packInfo[0]!["tray-image-id"]}.png`, await trayResp.arrayBuffer());
     })(),
   );
+
+  const metadata = {
+    stickerPackId: packInfo[0]!["sticker-pack-id"],
+    name: packInfo[0]!["name"],
+    publisher: packInfo[0]!["publisher"],
+    fileLength: Number(packInfo[0]!["file-size"]),
+    packDescription: packInfo[0]!["description"],
+    trayIconFileName: `${packInfo[0]!["tray-image-id"]}.png`,
+    stickers: packInfo[0]!.stickers.map(i => {
+      return {
+        fileName: `${i["file-hash"]}.${i["mimetype"].split("/").at(-1)}`,
+        isAnimated: packInfo[0]!["animated"] == 1 ? true : false,
+        emojis: i["emojis"],
+        accessibilityLabel: i["accessibility-text"],
+        isLottie: packInfo[0]!["lottie"] == 1 ? true : false,
+        mimetype: i["mimetype"],
+        premium: i["premium"],
+      } as proto.Message.StickerPackMessage.Sticker
+    }),
+  } as proto.Message.IStickerPackMessage
 
   try {
     await Promise.all(fetchPromises!);
@@ -696,7 +720,7 @@ async function recvStickerPackOfficial(
             ext: ".zip",
             count: cnt,
             fname: fname,
-            metadata: packInfo[0],
+            metadata: metadata,
           } as RecvPackJsonMsg)
         : `Received #${cnt} ${fname}`,
     );
@@ -706,7 +730,7 @@ async function recvStickerPackOfficial(
 
   if (!values["no-write-meta"]) {
     const metaPath = path.join(values.dest, `${cnt}-${timestamp}.meta`);
-    writeFile(metaPath, JSON.stringify(packInfo[0]), "utf-8", (err) => {
+    writeFile(metaPath, JSON.stringify(metadata), "utf-8", (err) => {
       if (err) {
         error(`Failed to write ${metaPath}: ${err}`);
       }
