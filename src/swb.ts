@@ -289,17 +289,24 @@ async function sendSticker(sock: WASocket, group: Group, fpath: string) {
     { sticker: readFileSync(fpath) }, { upload: sock.waUploadToServer }
   )
 
-  const audioPath = path.format({
-    ...fpathParsed,
-    base: undefined,
-    ext: ".ogg",
-  })
+  let audioPath: string | undefined = undefined
+  for (const ext of [".opus", ".ogg"]) {
+    try {
+      audioPath = path.format({
+        ...fpathParsed,
+        base: undefined,
+        ext: ext,
+      })
+      await access(audioPath, constants.F_OK)
+      break
+    } catch {
+      audioPath = undefined
+    }
+  }
 
   let content: proto.IMessage
-  let audioMedia: proto.Message | null = null
-  try {
-    await access(audioPath, constants.F_OK)
-    audioMedia = await prepareWAMessageMedia(
+  if (audioPath) {
+    const audioMedia = await prepareWAMessageMedia(
       {
         audio: readFileSync(audioPath),
         mimetype: "audio/ogg; codecs=opus",
@@ -320,7 +327,7 @@ async function sendSticker(sock: WASocket, group: Group, fpath: string) {
         }
       }
     }
-  } catch {
+  } else {
     content = {
       stickerMessage: {
         ...stickerMedia.stickerMessage,
@@ -406,14 +413,22 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
   for (const relativePath in zip.files) {
     const file = zip.files[relativePath];
     if (!file) continue;
-    if (file.name.endsWith(".opus") || file.name.endsWith(".ogg")) continue;
+    if (relativePath === "title.txt") {
+      packName = await file.async("text");
+      continue
+    }
+    if (relativePath === "author.txt") {
+      packPublisher = await file.async("text");
+      continue
+    }
+    if ([".opus", ".ogg", ".txt"].some(ext => file.name.endsWith(ext))) continue;
     const buffer = await file.async("nodebuffer");
 
     let audioFileName: string | null | undefined = undefined
     if (meta) {
       audioFileName = meta.stickers?.find(i => i.fileName == file.name)?.audio?.fileName
     } else {
-      for (const ext in [".opus", ".ogg"]) {
+      for (const ext of [".opus", ".ogg"]) {
         audioFileName = path.format({
           ...path.parse(file.name),
           base: undefined,
@@ -424,17 +439,19 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
       }
     }
 
-    let audioBuffer: Buffer<ArrayBufferLike> | undefined = undefined
+    let audioFile: JSZip.JSZipObject | undefined
     if (audioFileName) {
-      audioBuffer = await zip.files[audioFileName]!.async("nodebuffer")
+      audioFile = zip.files[audioFileName];
+    }
+    let audio: Buffer<ArrayBufferLike> | undefined
+    if (audioFile) {
+      audio = await audioFile.async("nodebuffer")
     }
 
     if (relativePath.toLowerCase().endsWith("png")) {
-      cover = buffer;
-    } else if (relativePath === "title.txt") {
-      packName = await file.async("text");
-    } else if (relativePath === "author.txt") {
-      packPublisher = await file.async("text");
+      if (!meta?.trayIconFileName) {
+        cover = buffer;
+      }
     } else {
       const emojiStr = emojis[path.parse(relativePath).name] ?? undefined;
       stickers.push({
@@ -443,14 +460,19 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
           ? Array.from(segmenter.segment(emojiStr), (s) => s.segment)
           : undefined,
         isLottie: file.name.endsWith(".was") ? true : false,
-        audio: audioBuffer,
+        audio: audio,
       });
     }
   }
 
   if (cover === null) {
-    error(`Error: ${fpath} missing cover`);
-    return;
+    if (meta?.trayIconFileName && zip.file(meta?.trayIconFileName)) {
+      cover = await zip.files[meta?.trayIconFileName]!.async("nodebuffer")
+    }
+    else {
+      error(`Error: ${fpath} missing cover`);
+      return;
+    }
   }
 
   await sock.sendMessage(group.groupID, {
