@@ -132,7 +132,7 @@ const { values, positionals } = parseArgs({
     phone: { type: "string", short: "o" },
     path: { type: "string", short: "p", multiple: true },
     name: { type: "string", short: "n" },
-    publisher: { type: "string", short: "b", default: "Baileys" },
+    publisher: { type: "string", short: "b" },
     "pack-id": { type: "string", short: "i" },
     description: { type: "string", short: "e" },
     "emoji-json": { type: "string", short: "m" },
@@ -396,7 +396,7 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
 
   let cover: Buffer | null = null;
   let packName = values.name ?? meta?.name ?? path.parse(fpath).name;
-  let packPublisher = values.publisher ?? meta?.publisher;
+  let packPublisher = values.publisher ?? meta?.publisher ?? "Baileys";
   const ftype = fpath.split(".").at(-1) ?? "";
   const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 
@@ -481,8 +481,8 @@ async function sendStickerPack(sock: WASocket, group: Group, fpath: string) {
       publisher: packPublisher,
       cover: cover,
       stickers: stickers,
-      packId: meta?.stickerPackId ?? values["pack-id"],
-      description: meta?.packDescription ?? values.description,
+      packId: values["pack-id"] ?? meta?.stickerPackId ?? undefined,
+      description: values.description ?? meta?.packDescription ?? undefined,
     },
   });
 
